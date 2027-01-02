@@ -1,4 +1,4 @@
-const { LESSONS, WORDS } = window;
+const { LESSONS, WORDS, TALKS } = window;
 const KEY = "eng-state", STEPS = LESSONS.length * 2;
 const app = document.getElementById("app"), live = document.getElementById("live");
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -14,13 +14,27 @@ const $ = s => app.querySelector(s);
 const on = (s, f) => app.querySelectorAll(s).forEach(e => e.addEventListener("click", () => f(e)));
 
 /* Сохранение */
-const fresh = () => ({ v: 1, tested: false, weak: [], step: 0, done: {}, cards: [], log: {}, drafts: {} });
+const fresh = () => ({ v: 1, tested: false, weak: [], step: 0, done: {}, cards: [], log: {}, drafts: {}, pace: "fast", talk: 0 });
 const valid = s => s && s.v === 1 && Number.isInteger(s.step) && s.step >= 0 && s.step <= STEPS &&
   Array.isArray(s.weak) && s.weak.every(i => LESSONS[i]) && Array.isArray(s.cards) &&
   s.cards.every(c => c && typeof c.en === "string" && typeof c.ru === "string" && ["due", "ivl", "ease", "reps", "lapses"].every(k => Number.isFinite(c[k]))) &&
   ["done", "log", "drafts"].every(k => s[k] && typeof s[k] === "object");
+// В прогрессе из первой версии нет темпа: переводим на интенсив
+function upgrade(s) {
+  if (!Number.isInteger(s.talk) || s.talk < 0 || s.talk > TALKS.length) s.talk = 0;
+  if (s.pace !== "fast" && s.pace !== "calm") setPace(s, "fast");
+  return s;
+}
+// Интенсив проходит тему целиком за день, спокойный темп — за два занятия
+function setPace(s, pace) {
+  if (pace === "fast" && s.step % 2) { s.step--; s.done = { ...s.done, lesson: true, shadow: true }; }
+  if (pace === "calm" && s.step < STEPS && s.done.lesson && s.done.shadow) s.step++;
+  s.pace = pace;
+}
+const fast = () => state.pace === "fast";
+const position = () => !fast() ? state.step : state.step < STEPS ? state.step / 2 : LESSONS.length + state.talk;
 let state = fresh();
-try { const s = JSON.parse(localStorage.getItem(KEY)); if (valid(s)) state = s; } catch {}
+try { const s = JSON.parse(localStorage.getItem(KEY)); if (valid(s)) state = upgrade(s); } catch {}
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(state)); }
   catch { toast("Браузер не сохраняет прогресс. Откройте приложение не в приватном окне."); }
@@ -185,14 +199,43 @@ function shadow(i, task) {
 }
 
 /* Письмо и разговор */
+const mistakes = () => `<h2>Ваши ошибки — в карточки</h2><p>Выпишите до трёх исправленных предложений.</p>
+    ${[0, 1, 2].map(n => `<div class="pair"><input lang="en" class="e" aria-label="Предложение ${n + 1} по-английски" placeholder="По-английски"><input class="r" aria-label="Перевод ${n + 1}" placeholder="По-русски"></div>`).join("")}`;
+function readMistakes() {
+  const pairs = [], e = [...app.querySelectorAll(".e")], r = [...app.querySelectorAll(".r")];
+  for (let n = 0; n < 3; n++) {
+    const a = e[n].value.trim(), b = r[n].value.trim();
+    if (!a !== !b) { toast("Заполните и английский, и русский вариант."); (a ? r[n] : e[n]).focus(); return null; }
+    if (a) pairs.push([a, b]);
+  }
+  return pairs;
+}
+const talkPrompt = (topic, min, role) => `Let's practise spoken English. ${role ? `My level is between A2 and B1. Role-play: you are ${role}. Stay in your role.` : `My level is A2. ${topic}`} Please:
+- ${role ? "speak naturally but clearly, 2–3 sentences at a time; add one small surprise or problem" : "speak simply and slowly, 1–2 sentences at a time"};
+- ask me one question at a time and wait for my answer;
+- if I make an important mistake, repeat my sentence correctly and continue;
+- after about ${min} minutes, stop and explain my 3 main mistakes in Russian, with corrected sentences for my flashcards.
+Start with your first ${role ? "line" : "question"}.`;
+function talk(i, second, task) {
+  const title = second ? TALKS[i][0] : WORDS[i].task, min = second ? 30 : 20;
+  screen(`<h1>${title}</h1>
+    <ol class="rules"><li><b>Подготовка, 3 минуты.</b> Набросайте 5–7 слов, не предложения.</li>
+    <li><b>Три раза вслух.</b> Расскажите об этом за 4 минуты, потом то же самое за 3 и за 2. Так речь становится быстрее и ровнее.</li>
+    <li><b>Разговор, ${min} минут.</b> Скопируйте запрос, вставьте в Claude и включите голосовой режим. Забыли слово? Объясните другими словами, не переходите на русский.</li></ol>
+    <p class="soft">Раз или два в неделю замените Claude живым собеседником: к настоящей речи нужно привыкнуть отдельно.</p>
+    <div class="row"><button id="v">Скопировать запрос для разговора</button><a class="btn plain" href="https://claude.ai/new" target="_blank" rel="noopener">Открыть Claude</a></div>
+    ${mistakes()}
+    <div class="row"><button id="d">Сохранить и закончить</button></div>`, "Разговор");
+  $("#v").onclick = () => copy(talkPrompt(`Topic: ${WORDS[i].title} (${WORDS[i].task}).`, min, second && TALKS[i][1]));
+  $("#d").onclick = () => { const p = readMistakes(); if (p) { addCards(p); finish(task); } };
+}
 function write(i, task) {
   const w = WORDS[i], l = LESSONS[i];
   screen(`<h1>${w.task}</h1><p>Пишите по-английски, 5–8 предложений, без переводчика. Ошибки здесь полезны: по ним видно, что учить. Попробуйте использовать тему «${l.title}».</p>
     <label for="t">Ваш текст</label><textarea id="t" lang="en" spellcheck="false">${esc(state.drafts[i] || "")}</textarea>
     <div class="row"><button id="c">Скопировать текст с запросом на проверку</button><button class="plain" id="v">Скопировать запрос для разговора</button><a class="btn plain" href="https://claude.ai/new" target="_blank" rel="noopener">Открыть Claude</a></div>
     <p class="soft small">Вставьте запрос в Claude. Для разговора включите там голосовой режим.</p>
-    <h2>Ваши ошибки — в карточки</h2><p>Выпишите до трёх исправленных предложений.</p>
-    ${[0, 1, 2].map(n => `<div class="pair"><input lang="en" class="e" aria-label="Предложение ${n + 1} по-английски" placeholder="По-английски"><input class="r" aria-label="Перевод ${n + 1}" placeholder="По-русски"></div>`).join("")}
+    ${mistakes()}
     <div class="row"><button id="d">Сохранить и закончить</button></div>`, "Своя речь");
   const t = $("#t");
   t.oninput = () => { state.drafts[i] = t.value; save(); };
@@ -209,19 +252,9 @@ function write(i, task) {
 Мой текст:
 ${t.value.trim()}`);
   };
-  $("#v").onclick = () => copy(`Let's practise spoken English. My level is A2. Topic: ${w.title} (${w.task}). Please:
-- speak simply and slowly, 1–2 sentences at a time;
-- ask me one question at a time and wait for my answer;
-- if I make an important mistake, repeat my sentence correctly and continue;
-- after about 10 minutes, stop and explain my 3 main mistakes in Russian, with corrected sentences for my flashcards.
-Start with your first question.`);
+  $("#v").onclick = () => copy(talkPrompt(`Topic: ${w.title} (${w.task}).`, 10));
   $("#d").onclick = () => {
-    const pairs = [], e = [...app.querySelectorAll(".e")], r = [...app.querySelectorAll(".r")];
-    for (let n = 0; n < 3; n++) {
-      const a = e[n].value.trim(), b = r[n].value.trim();
-      if (!a !== !b) { toast("Заполните и английский, и русский вариант."); return (a ? r[n] : e[n]).focus(); }
-      if (a) pairs.push([a, b]);
-    }
+    const pairs = readMistakes(); if (!pairs) return;
     if (!t.value.trim() && !pairs.length) { toast("Напишите текст или добавьте предложения из разговора."); return t.focus(); }
     addCards(pairs); finish(task);
   };
@@ -238,7 +271,7 @@ async function copy(text) {
 
 /* Английский вокруг */
 function input(task) {
-  screen(`<h1>20 минут живого английского</h1>
+  screen(`<h1>${fast() ? "Час" : "20 минут"} живого английского</h1>
     <p>Выберите то, что вам правда интересно и где понятна большая часть. Если понятно меньше половины, возьмите проще.</p>
     <ul class="rules"><li>Первый раз слушайте без текста и ловите общий смысл.</li><li>Второй раз — с английским текстом или субтитрами.</li><li>Выпишите не больше 3 полезных фраз. Не останавливайтесь на каждом слове.</li></ul>
     <h2>Где брать</h2>
@@ -301,49 +334,55 @@ function placed(weak) {
     ${weak.length ? `<ul class="rules">${weak.map(i => `<li>${LESSONS[i].title}</li>`).join("")}</ul>` : ""}
     <p class="soft">Тест проверяет, узнаёте ли вы форму. Использовать её в речи труднее, поэтому начать с первой темы — надёжный вариант, даже если она кажется лёгкой.</p>
     <div class="row"><button data-s="0">Начать с первой темы</button>${first ? `<button class="plain" data-s="${first}">Начать с темы ${first + 1}</button>` : ""}</div>`);
-  on("[data-s]", b => { state.step = b.dataset.s * 2; state.done = {}; save(); location.hash === "#today" ? route() : location.hash = "today"; });
+  on("[data-s]", b => { state.step = b.dataset.s * 2; state.talk = 0; state.done = {}; save(); location.hash === "#today" ? route() : location.hash = "today"; });
 }
 
 /* Разделы */
-function tasksFor(step) {
-  const i = Math.floor(step / 2), l = LESSONS[i], w = WORDS[i], n = due().length;
-  const first = { id: "review", name: "Вспомнить карточки", about: n ? plural(n, "карточка ждёт", "карточки ждут", "карточек ждут") : "На сегодня всё повторено", min: 10, run: review, done: !n };
-  const last = { id: "input", name: "Слушать и читать", about: "То, что интересно, на своём уровне", min: 20, run: () => input("input") };
-  const mid = step % 2 === 0
-    ? [{ id: "lesson", name: l.title, about: "Грамматика и 6 упражнений", min: 15, run: () => lesson(i, "lesson") },
-       { id: "shadow", name: "Повторить за диктором", about: "5 фраз вслух, можно записать себя", min: 10, run: () => shadow(i, "shadow") }]
-    : [{ id: "words", name: `Фразы: ${w.title.toLowerCase()}`, about: "10 готовых фраз с примерами", min: 10, run: () => words(i, "words") },
-       { id: "dictation", name: "Диктант", about: "6 предложений на слух", min: 10, run: () => dictation(i, "dictation") },
-       { id: "write", name: "Написать или поговорить", about: w.task, min: 15, run: () => write(i, "write") }];
+function tasksFor() {
+  const second = fast() && state.step >= STEPS, i = second ? state.talk : Math.floor(state.step / 2), l = LESSONS[i], w = WORDS[i], n = due().length;
+  const first = { id: "review", name: "Вспомнить карточки", about: n ? plural(n, "карточка ждёт", "карточки ждут", "карточек ждут") : "На сегодня всё повторено", min: fast() ? 20 : 10, run: review, done: !n };
+  const last = { id: "input", name: "Слушать и читать", about: "То, что интересно, на своём уровне", min: fast() ? 60 : 20, run: () => input("input") };
+  const speak = { id: "talk", name: "Разговор", about: second ? TALKS[i][0] : w.task, min: second ? 45 : 35, run: () => talk(i, second, "talk") };
+  const dict = { id: "dictation", name: "Диктант", about: "6 предложений на слух", min: 10, run: () => dictation(i, "dictation") };
+  const grammar = [{ id: "lesson", name: l.title, about: second ? "Повторить правило и упражнения" : "Грамматика и 6 упражнений", min: 15, run: () => lesson(i, "lesson") },
+    { id: "shadow", name: "Повторить за диктором", about: "5 фраз вслух, можно записать себя", min: 10, run: () => shadow(i, "shadow") }];
+  const phrases = [{ id: "words", name: `Фразы: ${w.title.toLowerCase()}`, about: "10 готовых фраз с примерами", min: 10, run: () => words(i, "words") }, dict,
+    { id: "write", name: fast() ? "Написать" : "Написать или поговорить", about: w.task, min: 15, run: () => write(i, "write") }];
+  const mid = second ? [speak, ...grammar, dict] : fast() ? [...grammar, ...phrases, speak] : state.step % 2 ? phrases : grammar;
   return [first, ...mid, last].map(t => ({ ...t, done: t.done ?? !!state.done[t.id] }));
 }
+const paceBox = () => `<h2>Темп</h2><p class="small soft">${fast() ? "Интенсив: около 3 часов в день. Первый месяц — весь курс, второй — разговоры и повторение." : "Спокойный: около часа в день, курс за 8 недель."}</p>
+  <button class="plain" id="pace">${fast() ? "Перейти на час в день" : "Перейти на интенсив"}</button>`;
 function today() {
   if (!state.tested) {
     app.innerHTML = `<div class="sheet"><p class="big">${en("I <mark>have been learning</mark> English for two months.")}</p>
       <h1>Через 8 недель вы скажете это о себе</h1>
-      <p>Примерно час в день, 6 дней в неделю. Каждое занятие уже собрано: вспомнить вчерашнее, разобрать новое, послушать и сказать самостоятельно.</p>
+      <p>Интенсив: около 3 часов в день, 6 дней в неделю. За первый месяц вы пройдёте весь курс, во втором будете в основном говорить. Темп можно сменить в любой день.</p>
       <p>Сначала короткий тест: 24 вопроса, по одному на тему. Если не уверены, нажимайте «Не знаю».</p>
       <div class="row"><button id="t">Пройти тест</button><button class="plain" id="z">Начать с первой темы</button></div></div>`;
     $("#t").onclick = placement;
     $("#z").onclick = () => { state.tested = true; save(); route(); };
     return;
   }
-  const over = state.step >= STEPS, map = Array.from({ length: 8 }, (_, w) => `<span>Неделя ${w + 1}</span>` + Array.from({ length: 6 }, (_, d) => { const s = w * 6 + d; return `<i class="${s < state.step ? "past" : s === state.step ? "now" : ""}"></i>`; }).join("")).join("");
-  const side = `<section><h2 style="margin-top:0">Весь курс</h2><div class="map" role="img" aria-label="Занятие ${Math.min(state.step + 1, STEPS)} из ${STEPS}">${map}</div></section>`;
+  const pos = position(), over = pos >= STEPS, map = Array.from({ length: 8 }, (_, w) => `<span>Неделя ${w + 1}</span>` + Array.from({ length: 6 }, (_, d) => { const s = w * 6 + d; return `<i class="${s < pos ? "past" : s === pos ? "now" : ""}"></i>`; }).join("")).join("");
+  const side = `<section><h2 style="margin-top:0">Весь курс</h2><div class="map" role="img" aria-label="Занятие ${Math.min(pos + 1, STEPS)} из ${STEPS}">${map}</div>${paceBox()}</section>`;
+  const bindPace = () => $("#pace").onclick = () => { setPace(state, fast() ? "calm" : "fast"); save(); route(); };
   if (over) {
     app.innerHTML = `<div class="home"><section><h1>Курс пройден</h1><p>Дальше держите то, что выучили: карточки каждый день, разговор и интересный английский несколько раз в неделю.</p>
       <div class="row"><button id="r" ${due().length ? "" : "disabled"}>Вспомнить карточки (${due().length})</button><button class="plain" id="t">Пройти тест ещё раз</button></div></section>${side}</div>`;
-    $("#r").onclick = review; $("#t").onclick = placement; return;
+    $("#r").onclick = review; $("#t").onclick = placement; bindPace(); return;
   }
-  const ts = tasksFor(state.step), left = ts.filter(t => !t.done), min = left.reduce((s, t) => s + t.min, 0);
-  app.innerHTML = `<div class="home"><section><h1>${left.length ? `Занятие ${state.step + 1}` : `Занятие ${state.step + 1} готово`}</h1>
-    <p>${left.length ? `Осталось примерно ${plural(min, "минута", "минуты", "минут")}. Можно разбить на два подхода.` : "На сегодня достаточно. Новое лучше усвоится после сна."}</p>
+  const ts = tasksFor(), left = ts.filter(t => !t.done), min = left.reduce((s, t) => s + t.min, 0);
+  app.innerHTML = `<div class="home"><section><h1>${left.length ? `Занятие ${pos + 1}` : `Занятие ${pos + 1} готово`}</h1>
+    <p>${left.length ? `Осталось примерно ${plural(min, "минута", "минуты", "минут")}. ${fast() ? "Разбейте на 3–4 подхода в течение дня." : "Можно разбить на два подхода."}` : "На сегодня достаточно. Новое лучше усвоится после сна."}</p>
     <ul class="tasks">${ts.map((t, k) => `<li class="${t.done ? "done" : ""}"><button class="task" data-k="${k}" ${t.id === "review" && t.done ? "disabled" : ""}><span class="box">${t.done ? "✓" : ""}</span><span><b>${t.name}</b><span class="soft small">${t.about}</span></span><span class="soft small">${t.done ? "готово" : t.min + " мин"}</span></button></li>`).join("")}</ul>
     <div class="row"><button class="${left.length ? "link" : ""}" id="next">${left.length ? "Пропустить и перейти к следующему занятию" : "Открыть следующее занятие"}</button></div></section>${side}</div>`;
+  bindPace();
   on("[data-k]", b => ts[b.dataset.k].run());
   $("#next").onclick = () => {
     if (left.length && !confirm("Перейти дальше? Невыполненные задания этого занятия останутся в разделе «Темы».")) return;
-    state.step++; state.done = {}; save(); route(); scrollTo(0, 0);
+    if (!fast()) state.step++; else if (state.step < STEPS) state.step += 2; else state.talk++;
+    state.done = {}; save(); route(); scrollTo(0, 0);
   };
 }
 function topics() {
@@ -370,7 +409,7 @@ function progress() {
   for (let k = state.log[d] ? d : d - 1; state.log[k]; k--) streak++;
   const solid = state.cards.filter(c => c.ivl >= 14).length;
   app.innerHTML = `<h1>Прогресс</h1><dl class="facts">
-    <dt>${state.step}</dt><dd>занятий позади из ${STEPS}</dd><dt>${Object.keys(state.log).length}</dt><dd>дней с практикой</dd>
+    <dt>${position()}</dt><dd>занятий позади из ${STEPS}</dd><dt>${Object.keys(state.log).length}</dt><dd>дней с практикой</dd>
     <dt>${streak}</dt><dd>дней подряд</dd><dt>${solid}</dt><dd>карточек помните две недели и дольше, всего ${state.cards.length}</dd></dl>
     <h2>Проверить уровень</h2><p>Пройдите <a href="https://www.cambridgeenglish.org/test-your-english/general-english/" target="_blank" rel="noopener">бесплатный тест Cambridge</a> сейчас, после 4-й и после 8-й недели. Ещё запишите минуту рассказа о себе в первый день и сравните с последним.</p>
     <div class="row"><button class="plain" id="t">Пройти тест по темам ещё раз</button></div>
@@ -386,7 +425,7 @@ function progress() {
     const f = e.target.files[0]; if (!f) return; e.target.value = "";
     let s; try { s = JSON.parse(await f.text()); } catch {}
     if (!valid(s)) return toast("Это не копия прогресса. Выберите файл english-….json.");
-    if (confirm("Заменить текущий прогресс данными из копии?")) { state = s; save(); progress(); toast("Копия загружена."); }
+    if (confirm("Заменить текущий прогресс данными из копии?")) { state = upgrade(s); save(); progress(); toast("Копия загружена."); }
   };
 }
 const pages = { today, topics, cards, progress };
